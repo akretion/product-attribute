@@ -11,7 +11,6 @@ from ..utils import float_round
 
 
 class ProductProduct(models.Model):
-
     _inherit = "product.product"
 
     def _get_price(
@@ -66,7 +65,10 @@ class ProductProduct(models.Model):
         if pricelist:
             price_unit_list = pricelist.with_context(
                 **product_context
-            )._compute_price_rule(self, qty, date=date)
+            )._compute_price_rule(
+                [(p, qty, self.env["res.partner"].browse()) for p in self],
+                date=date,
+            )
 
         for product in self:
             taxes = taxes_map[product.id]
