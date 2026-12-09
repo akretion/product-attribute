@@ -33,6 +33,7 @@ class ProductProduct(models.Model):
             <original_value>        The original price (before pricelist is applied).
             <discount>              The discounted percentage.
         """
+        self.ensure_one()
         AccountTax = self.env["account.tax"]
         DecimalPrecision = self.env["decimal.precision"]
         price_dp = DecimalPrecision.precision_get("Product Price")
@@ -48,18 +49,15 @@ class ProductProduct(models.Model):
         )
 
         # Prefetch related fields to avoid N+1
-        self = self.with_company(company).with_context(**product_context)
+        product = self.with_company(company).with_context(**product_context)
         self.read(["lst_price", "taxes_id"])
 
         # Apply fiscal position + filter by company
         taxes_map = {}
-        for product in self:
-            taxes = product.taxes_id.filtered(lambda tax: tax.company_id == company)
-            if fposition:
-                taxes = fposition.map_tax(taxes)
-            taxes_map[product.id] = taxes
-
-        result = {}
+        taxes = product.taxes_id.filtered(lambda tax: tax.company_id == company)
+        if fposition:
+            taxes = fposition.map_tax(taxes)
+        taxes_map[product.id] = taxes
 
         price_unit_list = []
         if pricelist:
@@ -70,54 +68,49 @@ class ProductProduct(models.Model):
                 date=date,
             )
 
-        for product in self:
-            taxes = taxes_map[product.id]
-            tax_included = any(t.price_include for t in taxes)
+        taxes = taxes_map[product.id]
+        tax_included = any(t.price_include for t in taxes)
 
-            if price_unit_list:
-                price_unit = price_unit_list[product.id][0]
+        if price_unit_list:
+            price_unit = price_unit_list[product.id][0]
+        else:
+            price_unit = product.lst_price
+
+        price_unit = AccountTax._fix_tax_included_price_company(
+            price_unit, product.taxes_id, taxes, company
+        )
+        price_unit = float_round(price_unit, price_dp)
+
+        res = {
+            "value": price_unit,
+            "tax_included": tax_included,
+            "original_value": price_unit,
+            "discount": 0.0,
+        }
+
+        # Handle pricelists with "without_discount" policy
+        if pricelist and pricelist.discount_policy == "without_discount":
+            price_unit = price_unit_list[product.id][0]
+            original_price = product.lst_price
+
+            if not float_is_zero(
+                original_price, precision_digits=price_dp
+            ) and float_compare(original_price, price_unit, precision_digits=price_dp):
+                discount = (original_price - price_unit) / original_price * 100
+                discount = float_round(discount, discount_dp)
             else:
-                price_unit = product.lst_price
+                discount = 0.0
 
-            price_unit = AccountTax._fix_tax_included_price_company(
-                price_unit, product.taxes_id, taxes, company
+            original_price_fixed = AccountTax._fix_tax_included_price_company(
+                original_price, product.taxes_id, taxes, company
             )
-            price_unit = float_round(price_unit, price_dp)
+            original_price_fixed = float_round(original_price_fixed, price_dp)
 
-            res = {
-                "value": price_unit,
-                "tax_included": tax_included,
-                "original_value": price_unit,
-                "discount": 0.0,
-            }
+            res.update(
+                {
+                    "original_value": original_price_fixed,
+                    "discount": discount,
+                }
+            )
 
-            # Handle pricelists with "without_discount" policy
-            if pricelist and pricelist.discount_policy == "without_discount":
-                price_unit = price_unit_list[product.id][0]
-                original_price = product.lst_price
-
-                if not float_is_zero(
-                    original_price, precision_digits=price_dp
-                ) and float_compare(
-                    original_price, price_unit, precision_digits=price_dp
-                ):
-                    discount = (original_price - price_unit) / original_price * 100
-                    discount = float_round(discount, discount_dp)
-                else:
-                    discount = 0.0
-
-                original_price_fixed = AccountTax._fix_tax_included_price_company(
-                    original_price, product.taxes_id, taxes, company
-                )
-                original_price_fixed = float_round(original_price_fixed, price_dp)
-
-                res.update(
-                    {
-                        "original_value": original_price_fixed,
-                        "discount": discount,
-                    }
-                )
-
-            result[product.id] = res
-
-        return result
+        return res
